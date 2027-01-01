@@ -2,7 +2,7 @@ import app from './app.txt';
 import css from './style.txt';
 import { makePlan, Sorry } from './planner.js';
 // We Must Catch Up: one Worker serves the pages and the data. Everything is kept in the D1 database bound as DB.
-const V = '6', DAYS = 90, MAXPEOPLE = 30, HOUR = 36e5, DAILY = 150, RIDES = 600;
+const V = '7', DAYS = 90, MAXPEOPLE = 30, HOUR = 36e5, DAILY = 150, RIDES = 600;
 const WORDS = ['KITE','FERN','LARK','MOSS','REED','WREN','DOVE','PINE','CLAY','DUSK','FLAX','GLEN','HAZE','IRIS','JADE','LIME','MINT','OPAL','PLUM','ROWE','SAGE','TEAL','VALE','WAVE'];
 const ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#143c39"/><g fill="#8ccfc6"><rect x="26" y="20" width="21" height="3.5" rx="1.7"/><rect x="32" y="41" width="15" height="3.5" rx="1.7"/></g><g fill="#fff"><rect x="14" y="30.5" width="33" height="3.5" rx="1.7"/><rect x="45" y="14" width="4.5" height="36.5" rx="2.2"/></g></svg>';
@@ -177,9 +177,8 @@ async function api(req, env, url, ctx) {
 
   const admin = !!mine.admin, onlyAdmin = () => { if (!admin) throw new Oops(403, 'Only the admin can do that.'); };
   if (M === 'GET' && !part) {
-    const [all, vs, pl] = [await people(), (await q('SELECT person,slot FROM votes WHERE code=?', code).all()).results, await q('SELECT * FROM plans WHERE code=?', code).first()];
-    const votes = {}; for (const v of vs) (votes[v.slot] ??= []).push(v.person);
-    return json({ joined: true, title: meet.title, me: mine.id, isAdmin: admin, openNames: !!meet.open_names, showDiet: !!meet.show_diet, chosen: meet.chosen, place: meet.place ? JSON.parse(meet.place) : null, votes,
+    const [all, pl] = [await people(), await q('SELECT * FROM plans WHERE code=?', code).first()];
+    return json({ joined: true, title: meet.title, me: mine.id, isAdmin: admin, openNames: !!meet.open_names, showDiet: !!meet.show_diet, chosen: meet.chosen, place: meet.place ? JSON.parse(meet.place) : null, votes: {}, // votes: for pages still open on an older version
       plan: pl && pl.body ? { ...JSON.parse(pl.body), made: pl.made, old: pl.sig !== await mark(all) } : null, wait: pl ? Math.max(0, pl.tried + HOUR - now) : 0,
       hasDiet: all.some((p) => JSON.parse(p.details).diet?.length),
       people: all.map((p) => {
@@ -193,13 +192,6 @@ async function api(req, env, url, ctx) {
     const d = { from: line(b.from, 60), limit: n > 0 && n <= 240 ? n : 0, by: b.by === 'car' || b.by === 'transit' ? b.by : '', free: [...new Set((Array.isArray(b.free) ? b.free : []).filter(isSlot))].slice(0, 90), acts: words(b.acts), food: words(b.food), diet: words(b.diet), notes: text(b.notes, 400) };
     const next = JSON.stringify(d);
     await env.DB.batch([q('UPDATE people SET details=? WHERE id=?', next, mine.id), touch(), ...(next === mine.details ? [] : [edited()])]);
-    return json({ ok: true });
-  }
-  if (M === 'POST' && part === 'vote') {
-    if (!isSlot(b.slot)) throw new Oops(400, 'Choose a time from the list.');
-    const n = (await q('SELECT COUNT(*) n FROM votes WHERE person=?', mine.id).first()).n;
-    if (b.on && n >= 90) throw new Oops(409, 'That’s the most times you can vote for.');
-    await env.DB.batch([b.on ? q('INSERT OR IGNORE INTO votes (code,person,slot) VALUES (?,?,?)', code, mine.id, b.slot) : q('DELETE FROM votes WHERE person=? AND slot=?', mine.id, b.slot), touch()]);
     return json({ ok: true });
   }
   if (M === 'POST' && part === 'people' && !id) {
@@ -253,7 +245,7 @@ export default {
       console.error(e.message); return json({ error: 'Something went wrong at our end. Try again in a minute.' }, 500);
     }
   },
-  // Once a night: delete meet-ups nobody has touched for 90 days. Their people, votes and plans go with them.
+  // Once a night: delete meet-ups nobody has touched for 90 days. Their people and plans go with them.
   // From midnight to 5am: update suggestions, one meet-up at a time, only where someone has changed their details since
   // the last ones. With no changes it looks once at a short index, finds nothing and stops.
   async scheduled(ev, env) {
