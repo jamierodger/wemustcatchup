@@ -1,0 +1,18 @@
+{
+  "$schema": "https://unpkg.com/wrangler@latest/config-schema.json",
+  "name": "wemustcatchup",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "routes": [{ "pattern": "wemustcatchup.violetbirch.co.uk", "custom_domain": true }],
+  "preview_urls": false,
+  "rules": [{ "type": "Text", "globs": ["**/*.txt"] }],
+  "ai": { "binding": "AI" },
+  "observability": { "enabled": true },
+  "d1_databases": [{ "binding": "DB", "database_name": "gatherway", "database_id": "ad81b437-6837-4654-8a43-6b9bf739a542" }],
+  "ratelimits": [
+    { "name": "LIMIT", "namespace_id": "7101", "simple": { "limit": 90, "period": 60 } },
+    { "name": "STRICT", "namespace_id": "7102", "simple": { "limit": 15, "period": 60 } }
+  ],
+  "triggers": { "crons": ["17 3 * * *", "*/5 0-4 * * *"] }
+}
