@@ -6,7 +6,7 @@
   "workers_dev": false,
   "routes": [{ "pattern": "wemustcatchup.violetbirch.co.uk", "custom_domain": true }],
   "preview_urls": false,
-  "rules": [{ "type": "Text", "globs": ["**/*.txt"] }],
+  "rules": [{ "type": "Text", "globs": ["**/*.txt"], "fallthrough": false }],
   "ai": { "binding": "AI" },
   "observability": { "enabled": true },
   "d1_databases": [{ "binding": "DB", "database_name": "gatherway", "database_id": "ad81b437-6837-4654-8a43-6b9bf739a542" }],

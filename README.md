@@ -6,7 +6,7 @@ Plan a meet-up that suits everyone. Live at https://wemustcatchup.violetbirch.co
 - `src/app.txt`: the browser code. `src/style.txt`: the look. Raise `V` in `worker.js` when either changes, so phones fetch the new copy.
 - `src/planner.js`: the suggested plans. It uses free services that need no key: Postcodes.io, OpenStreetMap (routing by FOSSGIS, places by Private.coffee with a UK backup), Transitous (trains and buses) and Cloudflare Workers AI.
 - `schema.sql`: the database tables (Cloudflare D1, already created).
-- Publish with `npx wrangler deploy`.
+- Changes to `main` go live automatically through Cloudflare. Use a branch for anything unfinished.
 
 The admin can refresh suggestions once an hour. Overnight, a meet-up is refreshed only if someone has changed their details since its last suggestions. With no changes, nothing runs beyond one quick check. The whole app is capped at 150 refreshes a day.
 
