@@ -2,7 +2,7 @@ import app from './app.txt';
 import css from './style.txt';
 import { makePlan, Sorry } from './planner.js';
 // We Must Catch Up: one Worker serves the pages and the data. Everything is kept in the D1 database bound as DB.
-const V = '5', DAYS = 90, MAXPEOPLE = 30, HOUR = 36e5, DAILY = 150, RIDES = 600;
+const V = '6', DAYS = 90, MAXPEOPLE = 30, HOUR = 36e5, DAILY = 150, RIDES = 600;
 const WORDS = ['KITE','FERN','LARK','MOSS','REED','WREN','DOVE','PINE','CLAY','DUSK','FLAX','GLEN','HAZE','IRIS','JADE','LIME','MINT','OPAL','PLUM','ROWE','SAGE','TEAL','VALE','WAVE'];
 const ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#143c39"/><g fill="#8ccfc6"><rect x="26" y="20" width="21" height="3.5" rx="1.7"/><rect x="32" y="41" width="15" height="3.5" rx="1.7"/></g><g fill="#fff"><rect x="14" y="30.5" width="33" height="3.5" rx="1.7"/><rect x="45" y="14" width="4.5" height="36.5" rx="2.2"/></g></svg>';
@@ -69,18 +69,69 @@ async function refresh(env, code) {
   } catch (e) { await again(e instanceof Sorry ? 0 : 3 * 6e4); if (e instanceof Sorry) throw new Oops(409, e.message); throw e; }
 }
 
+const bearer = (req) => { const t = (req.headers.get('authorization') || '').replace(/^Bearer /, ''); return t && t.length < 100 ? t : ''; };
+async function body(req) {
+  if (req.method === 'GET' || req.method === 'DELETE') return {};
+  const raw = await req.text();
+  if (raw.length > 12000) throw new Oops(413, 'That’s too much to save. Shorten it and try again.');
+  let b; try { b = raw ? JSON.parse(raw) : {}; } catch { throw new Oops(400, 'That couldn’t be read. Try again.'); }
+  return b && typeof b === 'object' ? b : {};
+}
+
+// Signing in on more than one device. Each device holds its own key. Devices joined by a one-time code share an owner,
+// and an owner can open every meet-up that any of their devices has joined. Only hashes of keys and codes are kept.
+const CODE_LIFE = 10 * 6e4;
+async function devices(req, env, url) {
+  const ip = req.headers.get('cf-connecting-ip') || 'local', now = Date.now(), M = req.method, q = (sql, ...a) => env.DB.prepare(sql).bind(...a);
+  const allow = async (b, key) => { if (b && !(await b.limit({ key })).success) throw new Oops(429, 'Too many tries. Wait a minute, then try again.'); };
+  await allow(env.LIMIT, ip);
+  const b = await body(req), key = bearer(req), mine = key ? await hash(key) : '', dev = key ? await q('SELECT owner FROM devices WHERE token=?', mine).first() : null;
+  // Brings in the meet-ups this device joined by itself. Holding a meet-up's key proves it is theirs.
+  const claim = async (owner) => { const list = Object.entries(b.meets && typeof b.meets === 'object' ? b.meets : {}).filter(([c, t]) => typeof t === 'string' && t.length < 100 && t !== key).slice(0, 40);
+    if (list.length) await env.DB.batch(await Promise.all(list.map(async ([c, t]) => q('UPDATE people SET owner=? WHERE code=? AND token=?', owner, c, await hash(t))))); };
+
+  if (url.pathname === '/api/link' && M === 'POST') {
+    await allow(env.STRICT, 'link' + ip);
+    const owner = dev ? dev.owner : crypto.randomUUID(); let fresh = null;
+    await claim(owner);
+    if (!(await q('SELECT 1 FROM people WHERE owner=? LIMIT 1', owner).first())) throw new Oops(409, 'Start or join a meet-up first, then you can add another device.');
+    if (!dev) { fresh = secret(); await q('INSERT INTO devices (token,owner,at) VALUES (?,?,?)', await hash(fresh), owner, now).run(); }
+    const code = String(100000000 + crypto.getRandomValues(new Uint32Array(1))[0] % 100000000).slice(1);
+    await env.DB.batch([q('DELETE FROM links WHERE owner=? OR expires<?', owner, now), q('INSERT INTO links (code,owner,expires) VALUES (?,?,?)', await hash(code), owner, now + CODE_LIFE)]);
+    return json({ code, key: fresh });
+  }
+  if (url.pathname === '/api/signin' && M === 'POST') {
+    await allow(env.STRICT, 'signin' + ip); await allow(env.LIMIT, 'signin-all');
+    const code = String(b.code || '').replace(/\D/g, '');
+    const row = code.length === 8 ? await q('DELETE FROM links WHERE code=? AND expires>? RETURNING owner', await hash(code), now).first() : null;
+    if (!row) throw new Oops(404, 'That code didn’t work. Codes last 10 minutes and work once, so get a new one on your other device.');
+    const fresh = secret();
+    await claim(row.owner);
+    await env.DB.batch([...(dev ? [q('DELETE FROM devices WHERE token=?', mine), q('UPDATE people SET owner=? WHERE owner=?', row.owner, dev.owner), q('UPDATE devices SET owner=? WHERE owner=?', row.owner, dev.owner)] : []),
+      q('INSERT INTO devices (token,owner,at) VALUES (?,?,?)', await hash(fresh), row.owner, now)]);
+    return json({ key: fresh, meets: await meetsOf(q, row.owner) });
+  }
+  if (!dev) throw new Oops(401, 'This device isn’t signed in.');
+  const count = async () => (await q('SELECT COUNT(*) n FROM devices WHERE owner=?', dev.owner).first()).n;
+  if (url.pathname === '/api/link' && M === 'GET') return json({ waiting: !!(await q('SELECT 1 FROM links WHERE owner=? AND expires>?', dev.owner, now).first()), devices: await count() });
+  if (url.pathname === '/api/me' && M === 'GET') return json({ meets: await meetsOf(q, dev.owner), devices: await count() });
+  if (url.pathname === '/api/me' && M === 'DELETE') {
+    if (url.searchParams.has('others')) await env.DB.batch([q('UPDATE people SET token=? WHERE owner=?', mine, dev.owner), q('DELETE FROM devices WHERE owner=? AND token<>?', dev.owner, mine), q('DELETE FROM links WHERE owner=?', dev.owner)]);
+    else await q('DELETE FROM devices WHERE token=?', mine).run();
+    return json({ ok: true });
+  }
+  throw new Oops(404, 'There’s nothing at this address.');
+}
+const meetsOf = async (q, owner) => (await q('SELECT DISTINCT m.code, m.title FROM people p JOIN meetups m ON m.code=p.code WHERE p.owner=?', owner).all()).results;
+
 async function api(req, env, url, ctx) {
   const ip = req.headers.get('cf-connecting-ip') || 'local', now = Date.now();
   const allow = async (b, key) => { if (b && !(await b.limit({ key })).success) throw new Oops(429, 'Too many tries. Wait a minute, then try again.'); };
   await allow(env.LIMIT, ip);
   const q = (sql, ...a) => env.DB.prepare(sql).bind(...a);
-  let b = {};
-  if (req.method !== 'GET') {
-    const raw = await req.text();
-    if (raw.length > 12000) throw new Oops(413, 'That’s too much to save. Shorten it and try again.');
-    try { b = raw ? JSON.parse(raw) : {}; } catch { throw new Oops(400, 'That couldn’t be read. Try again.'); }
-    if (!b || typeof b !== 'object') b = {};
-  }
+  const b = await body(req);
+  // A device that is signed in adds new meet-ups to its owner, so the person's other devices see them too.
+  const ownerOf = async () => { const d = typeof b.key === 'string' && b.key.length < 100 ? await q('SELECT owner FROM devices WHERE token=?', await hash(b.key)).first() : null; return d ? d.owner : null; };
   const [, , , rawCode, part, id, act] = url.pathname.split('/');
   const M = req.method;
 
@@ -90,31 +141,31 @@ async function api(req, env, url, ctx) {
     const title = needTitle(b.title), name = needName(b.name), code = newCode(), token = secret();
     await env.DB.batch([
       q('INSERT INTO meetups (code,title,created,touched) VALUES (?,?,?,?)', code, title, now, now),
-      q('INSERT INTO people (id,code,name,name_key,admin,token,joined) VALUES (?,?,?,?,1,?,?)', crypto.randomUUID(), code, name, name.toLowerCase(), await hash(token), now)]);
+      q('INSERT INTO people (id,code,name,name_key,admin,token,joined,owner) VALUES (?,?,?,?,1,?,?,?)', crypto.randomUUID(), code, name, name.toLowerCase(), await hash(token), now, await ownerOf())]);
     return json({ code, token });
   }
 
   const code = rawCode.toUpperCase();
-  const given = (req.headers.get('authorization') || '').replace(/^Bearer /, '');
-  const mine = given && given.length < 100 ? await q('SELECT * FROM people WHERE code=? AND token=?', code, await hash(given)).first() : null;
+  const given = bearer(req), key = given && await hash(given);
+  const mine = given ? await q('SELECT * FROM people WHERE code=? AND token=?', code, key).first() || await q('SELECT p.* FROM devices d JOIN people p ON p.owner=d.owner WHERE d.token=? AND p.code=? ORDER BY p.admin DESC LIMIT 1', key, code).first() : null;
   if (!mine) await allow(env.STRICT, 'look' + ip);
   const meet = /^[A-Z]{4}-[A-Z2-9]{5}$/.test(code) ? await q('SELECT * FROM meetups WHERE code=?', code).first() : null;
   if (!meet) throw new Oops(404, 'We can’t find that meet-up. Check the code, or it may have been deleted.');
   const people = async () => (await q('SELECT * FROM people WHERE code=? ORDER BY admin DESC, rowid', code).all()).results;
   const touch = () => q('UPDATE meetups SET touched=? WHERE code=?', now, code);
   const edited = () => q('UPDATE meetups SET changed=? WHERE code=?', now, code); // tells the overnight update there is something new
-  const addPerson = async (name, token) => {
+  const addPerson = async (name, token, owner) => {
     const all = await people();
     if (all.length >= MAXPEOPLE) throw new Oops(409, 'A meet-up can have up to ' + MAXPEOPLE + ' people.');
     if (all.some((p) => p.name_key === name.toLowerCase())) throw new Oops(409, 'That name is already on the list. Choose it there, or use a different one.');
-    await env.DB.batch([q('INSERT INTO people (id,code,name,name_key,token,joined) VALUES (?,?,?,?,?,?)', crypto.randomUUID(), code, name, name.toLowerCase(), token, token ? now : null), touch()]);
+    await env.DB.batch([q('INSERT INTO people (id,code,name,name_key,token,joined,owner) VALUES (?,?,?,?,?,?,?)', crypto.randomUUID(), code, name, name.toLowerCase(), token, token ? now : null, owner || null), touch()]);
   };
 
   if (M === 'POST' && part === 'join') {
     const token = secret(), hashed = await hash(token);
-    if (b.name) { if (!meet.open_names) throw new Oops(403, 'Ask the admin to add your name first.'); await addPerson(needName(b.name), hashed); return json({ token }); }
-    const r = await q('UPDATE people SET token=?, joined=? WHERE id=? AND code=? AND token IS NULL', hashed, now, String(b.id), code).run();
-    if (!r.meta.changes) throw new Oops(409, 'Someone has already joined with that name. Ask the admin to free it up.');
+    if (b.name) { if (!meet.open_names) throw new Oops(403, 'Ask the admin to add your name first.'); await addPerson(needName(b.name), hashed, await ownerOf()); return json({ token }); }
+    const r = await q('UPDATE people SET token=?, joined=?, owner=? WHERE id=? AND code=? AND token IS NULL', hashed, now, await ownerOf(), String(b.id), code).run();
+    if (!r.meta.changes) throw new Oops(409, 'Someone has already joined with that name. If it’s you, sign in with a code from your other device.');
     await touch().run();
     return json({ token });
   }
@@ -158,7 +209,7 @@ async function api(req, env, url, ctx) {
   }
   if (M === 'POST' && part === 'people' && act === 'free') {
     onlyAdmin();
-    await env.DB.batch([q('UPDATE people SET token=NULL, joined=NULL WHERE id=? AND code=? AND admin=0', id, code), touch()]);
+    await env.DB.batch([q('UPDATE people SET token=NULL, joined=NULL, owner=NULL WHERE id=? AND code=? AND admin=0', id, code), touch()]);
     return json({ ok: true });
   }
   if (M === 'DELETE' && part === 'people' && id) {
@@ -195,8 +246,9 @@ async function api(req, env, url, ctx) {
 export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
-    if (url.pathname !== '/api/m' && !url.pathname.startsWith('/api/m/')) return req.method === 'GET' || req.method === 'HEAD' ? page(url, ctx) : json({ error: 'Not allowed.' }, 405);
-    try { return await api(req, env, url, ctx); } catch (e) {
+    const own = ['/api/link', '/api/signin', '/api/me'].includes(url.pathname);
+    if (!own && url.pathname !== '/api/m' && !url.pathname.startsWith('/api/m/')) return req.method === 'GET' || req.method === 'HEAD' ? page(url, ctx) : json({ error: 'Not allowed.' }, 405);
+    try { return await (own ? devices(req, env, url) : api(req, env, url, ctx)); } catch (e) {
       if (e instanceof Oops) return json({ error: e.message }, e.status);
       console.error(e.message); return json({ error: 'Something went wrong at our end. Try again in a minute.' }, 500);
     }
@@ -206,7 +258,7 @@ export default {
   // the last ones. With no changes it looks once at a short index, finds nothing and stops.
   async scheduled(ev, env) {
     const now = Date.now(), q = (sql, ...a) => env.DB.prepare(sql).bind(...a);
-    if (ev.cron === '17 3 * * *') { await env.DB.batch([q('DELETE FROM meetups WHERE touched < ?', now - DAYS * 864e5), q('DELETE FROM areas WHERE at < ?', now - 60 * 864e5), q('DELETE FROM counts WHERE day < ?', new Date(now - 7 * 864e5).toISOString().slice(0, 10))]); return; }
+    if (ev.cron === '17 3 * * *') { await env.DB.batch([q('DELETE FROM meetups WHERE touched < ?', now - DAYS * 864e5), q('DELETE FROM areas WHERE at < ?', now - 60 * 864e5), q('DELETE FROM counts WHERE day < ?', new Date(now - 7 * 864e5).toISOString().slice(0, 10)), q('DELETE FROM links WHERE expires < ?', now), q('DELETE FROM devices WHERE at < ? AND owner NOT IN (SELECT owner FROM people WHERE owner IS NOT NULL)', now - DAYS * 864e5)]); return; }
     const m = await q('SELECT m.code, p.sig FROM meetups m LEFT JOIN plans p ON p.code=m.code WHERE m.changed IS NOT NULL AND m.place IS NULL AND m.changed > COALESCE(p.made,0) AND COALESCE(p.tried,0) < ? ORDER BY m.changed LIMIT 1', now - 6 * HOUR).first();
     if (!m) return;
     const done = () => q('UPDATE meetups SET changed=NULL WHERE code=?', m.code).run(), rows = (await q('SELECT id,details FROM people WHERE code=? ORDER BY admin DESC, rowid', m.code).all()).results;

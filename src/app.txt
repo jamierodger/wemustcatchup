@@ -18,7 +18,10 @@ function put(e,x){if(x==null||x===false||x==='')return;if(Array.isArray(x))x.for
 function icon(d){var s=document.createElementNS('http://www.w3.org/2000/svg','svg'),p=document.createElementNS('http://www.w3.org/2000/svg','path');[['viewBox','0 0 24 24'],['width','18'],['height','18'],['fill','none'],['stroke','currentColor'],['stroke-width','1.8'],['stroke-linecap','round'],['stroke-linejoin','round'],['aria-hidden','true']].forEach(function(a){s.setAttribute(a[0],a[1])});p.setAttribute('d',d);s.append(p);return s}
 var X='M7 7l10 10M17 7L7 17',NEXT='M9 5l7 7-7 7';
 function api(method,path,body,code){var o={method:method,headers:{}},m=code&&store.meets[code];if(m&&m.token)o.headers.authorization='Bearer '+m.token;if(body){o.body=JSON.stringify(body);o.headers['content-type']='application/json'}
-return fetch('/api/m'+path,o).catch(function(){throw new Error('No connection. Check your signal and try again.')}).then(function(r){return r.json().catch(function(){return {}}).then(function(j){if(!r.ok){var e=new Error(j.error||'Something went wrong. Try again in a minute.');e.status=r.status;throw e}return j})})}
+if(method==='POST'&&store.key&&(path===''||/\/join$/.test(path)))o.body=JSON.stringify(Object.assign({key:store.key},body));
+return send('/api/m'+path,o)}
+function account(method,path,body){var o={method:method,headers:{}};if(store.key)o.headers.authorization='Bearer '+store.key;if(body){o.body=JSON.stringify(body);o.headers['content-type']='application/json'}return send('/api/'+path,o)}
+function send(url,o){return fetch(url,o).catch(function(){throw new Error('No connection. Check your signal and try again.')}).then(function(r){return r.json().catch(function(){return {}}).then(function(j){if(!r.ok){var e=new Error(j.error||'Something went wrong. Try again in a minute.');e.status=r.status;throw e}return j})})}
 var main,drafts={},timer,turn=0;
 function go(p,swap){history[swap?'replaceState':'pushState'](null,'',p);route()}
 function show(title){main.className='';main.replaceChildren();for(var i=1;i<arguments.length;i++)put(main,arguments[i]);document.title=title+' | We Must Catch Up'}
@@ -41,11 +44,53 @@ else if(/Firefox/.test(u))t='This works best in Chrome or Edge. Open this page t
 else t='In Chrome or Edge, select the install icon at the right of the address bar. If it isn’t there, you may already have the app.';
 ibox.replaceChildren(h('h2',{},d==='desktop'?'Add the app to your computer':'Add to your Home Screen'),h('p',{class:'soft gap-xs'},t));
 if(offer&&!added)put(ibox,h('div',{class:'act'},h('button',{class:'go slim',type:'button',onclick:install},'Add app')));
-if(own)put(ibox,h('p',{class:'soft gap-xs'},'The added version starts empty. Copy your private link from Meet-up settings and paste it into the code box.'));
-else if(d==='desktop')put(ibox,h('p',{class:'soft gap-xs'},'Already joined on your phone? Copy your private link there, from Meet-up settings, and paste it into the code box here.'))}
+if(own)put(ibox,h('p',{class:'soft gap-xs'},'The added version starts signed out. Open it, tap Sign in, and use a code from Use another device here.'));
+else if(d==='desktop'&&!Object.keys(store.meets).length)put(ibox,h('p',{class:'soft gap-xs'},'Already joined on your phone? ',h('a',{href:'/signin'},'Sign in with a code'),'.'))}
 function installBox(){if(inApp()){ibox=null;return null}ibox=h('section',{class:'sec'});drawInstall();return ibox}
 addEventListener('beforeinstallprompt',function(e){e.preventDefault();offer=e;drawInstall()});
 addEventListener('appinstalled',function(){offer=null;added=true;drawInstall()});
+// Keeps this device's list of meet-ups in step with the person's other devices.
+function tokens(){var o={};Object.keys(store.meets).forEach(function(c){o[c]=store.meets[c].token});return o}
+function merge(list){var seen={},moved=false;list.forEach(function(m){seen[m.code]=1;var x=store.meets[m.code];if(!x){store.meets[m.code]={token:store.key,title:m.title,at:Date.now()};moved=true}else if(x.title!==m.title){x.title=m.title;moved=true}});
+Object.keys(store.meets).forEach(function(c){if(store.meets[c].token===store.key&&!seen[c]){delete store.meets[c];moved=true}});keep();return moved}
+function sync(){if(!store.key)return Promise.resolve(false);return account('GET','me').then(function(r){store.devices=r.devices;return merge(r.meets)},function(e){if(e.status!==401)return false;var k=store.key;delete store.key;delete store.devices;keep(); // signed out from another device: keep only what still opens
+return Promise.all(Object.keys(store.meets).map(function(c){if(store.meets[c].token===k){delete store.meets[c];return}return api('GET','/'+c,null,c).then(function(v){if(!v.joined)delete store.meets[c]},function(){})})).then(function(){keep();return true})})}
+// A QR code for one short web address: version 4, low error correction, mask 0. Returns an SVG path.
+function qr(text){var N=33,D=80,E=20,bits=[],i,j,k,cw=[],g=[],fix=[],bytes=unescape(encodeURIComponent(text)).split('').map(function(c){return c.charCodeAt(0)});if(bytes.length>78)return null;
+function bit(v,n){while(n--)bits.push(v>>n&1)}bit(4,4);bit(bytes.length,8);bytes.forEach(function(b){bit(b,8)});bit(0,4);
+for(i=0;i<bits.length;i+=8)cw.push(parseInt(bits.slice(i,i+8).join('').padEnd(8,'0'),2));cw.length=Math.min(cw.length,D);for(k=0;cw.length<D;k++)cw.push(k%2?17:236);
+function mul(a,b){var z=0;for(var i=7;i>=0;i--){z=z<<1^(z>>>7)*285;z^=(b>>>i&1)*a}return z}
+var gen=[];for(i=0;i<E-1;i++)gen.push(0);gen.push(1);for(i=0,k=1;i<E;i++){for(j=0;j<E;j++){gen[j]=mul(gen[j],k);if(j+1<E)gen[j]^=gen[j+1]}k=mul(k,2)}
+var rem=gen.map(function(){return 0});cw.forEach(function(b){var f=b^rem.shift();rem.push(0);gen.forEach(function(c,i){rem[i]^=mul(c,f)})});cw=cw.concat(rem);
+for(i=0;i<N;i++){g.push([]);fix.push([]);for(j=0;j<N;j++){g[i].push(0);fix[i].push(0)}}
+function set(x,y,v){if(x>=0&&y>=0&&x<N&&y<N){g[y][x]=v?1:0;fix[y][x]=1}}
+for(i=0;i<N;i++){set(6,i,i%2===0);set(i,6,i%2===0)}
+[[3,3],[N-4,3],[3,N-4]].forEach(function(p){for(var y=-4;y<=4;y++)for(var x=-4;x<=4;x++){var d=Math.max(Math.abs(x),Math.abs(y));set(p[0]+x,p[1]+y,d!==2&&d!==4)}});
+for(i=-2;i<=2;i++)for(j=-2;j<=2;j++)set(26+j,26+i,Math.max(Math.abs(i),Math.abs(j))!==1);
+var F=0x77c4;function fb(i){return F>>>i&1}for(i=0;i<6;i++)set(8,i,fb(i));set(8,7,fb(6));set(8,8,fb(7));set(7,8,fb(8));for(i=9;i<15;i++)set(14-i,8,fb(i));for(i=0;i<8;i++)set(N-1-i,8,fb(i));for(i=8;i<15;i++)set(8,N-15+i,fb(i));set(8,N-8,1);
+for(k=0,i=N-1;i>=1;i-=2){if(i===6)i=5;for(var v=0;v<N;v++)for(j=0;j<2;j++){var x=i-j,y=(i+1&2)===0?N-1-v:v;if(!fix[y][x]){if(k<cw.length*8)g[y][x]=cw[k>>>3]>>>7-(k&7)&1;k++;if((x+y)%2===0)g[y][x]^=1}}}
+var d='';g.forEach(function(r,y){r.forEach(function(on,x){if(on)d+='M'+(x+4)+' '+(y+4)+'h1v1h-1z'})});return d}
+function qrBox(text){var d=qr(text);if(!d)return null;var s=icon(d);s.setAttribute('viewBox','0 0 41 41');s.setAttribute('fill','#000');s.setAttribute('stroke','none');s.setAttribute('shape-rendering','crispEdges');s.removeAttribute('aria-hidden');s.setAttribute('role','img');s.setAttribute('aria-label','QR code to sign in on another device');return h('div',{class:'qr'},s)}
+function pair(c){return c.slice(0,4)+' '+c.slice(4)}
+
+function addDevice(){if(!Object.keys(store.meets).length)return signin();
+var big=h('div',{class:'code'},'…'),pic=h('div'),say=h('p',{class:'small soft gap-s',role:'status'}),err=h('p',{class:'err',role:'alert'}),again=h('button',{class:'alt',type:'button'},'Get a new code'),host=location.host,my=turn;
+function watch(){timer=setTimeout(function(){if(my!==turn)return;account('GET','link').then(function(r){if(my!==turn)return;if(r.waiting)return watch();if(r.devices>start){store.devices=r.devices;keep();sync();show('Device added',head('That device is signed in'),h('p',{class:'lead'},'Both devices now show all your meet-ups, including new ones.'),h('div',{class:'stack gap'},h('a',{class:'go',href:'/'},'Go to your meet-ups'),h('button',{class:'alt',type:'button',onclick:addDevice},'Add another device')))}else{big.textContent='Expired';pic.replaceChildren();say.textContent='Get a new code to carry on.'}},watch)},3000)}
+var start=0;function get(){clearTimeout(timer);return account('POST','link',{meets:tokens()}).then(function(r){if(my!==turn)return;if(r.key){store.key=r.key;keep()}return account('GET','link').then(function(s){if(my!==turn)return;start=s.devices;big.replaceChildren(pair(r.code));pic.replaceChildren();put(pic,qrBox(location.origin+'/signin#code='+r.code));say.textContent='This works once and lasts 10 minutes. Only use it on your own devices.';watch()})})}
+again.addEventListener('click',busy(function(){return again},get,err));
+show('Use another device',head('Use another device'),h('p',{class:'lead'},'Sign in there once and it shows all your meet-ups.'),h('ol',{class:'steps gap-s'},h('li',{},'On the other device, open ',h('b',{},host),'.'),h('li',{},'Tap ',h('b',{},'Sign in'),' and enter this code.')),big,say,err,h('div',{class:'pics gap-s'},pic,h('p',{class:'soft'},'Adding a phone? Point its camera at this instead.')),h('div',{class:'gap-s'},again),h('p',{class:'small soft gap-s'},'Got a code from another device? ',h('a',{href:'/signin'},'Enter it here'),'.'),
+store.devices>1?h('section',{class:'sec'},h('h2',{},'Lost a device?'),h('p',{class:'soft gap-xs'},store.devices+' devices are signed in, including this one.'),sure('Sign out my other devices','They’ll need a new code to get back in.',function(){return account('DELETE','me?others=1').then(function(){Object.keys(store.meets).forEach(function(c){store.meets[c].token=store.key});store.devices=1;keep();route()})})):null);
+busy(function(){return again},get,err)()}
+
+function signin(given){var m=location.hash.match(/^#code=(\d{8})$/);if(m){given=m[1];history.replaceState(null,'',location.pathname+location.search)}
+var to=(location.search.match(/[?&]to=([A-Z]{4}-[A-Z2-9]{5})$/)||[])[1],has=Object.keys(store.meets).length,c=field('signcode','Sign-in code',{placeholder:'1234 5678',inputmode:'numeric',autocomplete:'one-time-code',maxlength:'11',value:given?pair(given):'',class:'big'});
+var f=form('Sign in',[c.el],function(){var v=c.input.value.replace(/\D/g,'');if(v.length!==8)throw new Error('The code has 8 numbers.');return account('POST','signin',{code:v,meets:tokens()}).then(function(r){store.key=r.key;merge(r.meets);var ok=to&&store.meets[to];go(ok?'/'+to:r.meets.length===1?'/'+r.meets[0].code:'/',true)})});
+c.input.addEventListener('input',function(){var v=c.input.value.replace(/\D/g,'').slice(0,8);c.input.value=v.length>4?pair(v):v});
+show('Sign in',head('Sign in on this device'),h('p',{class:'lead'},given?'Only carry on if this code came from your own device.':'Get a code from a device that’s already signed in.'),
+given?null:h('ol',{class:'steps gap-s'},h('li',{},'On that device, open We Must Catch Up.'),h('li',{},'Tap ',h('b',{},'Use another device'),'.'),h('li',{},'Enter the code it shows here.')),f,
+has?h('p',{class:'small soft gap-s'},'Meet-ups already on this device will show on your other devices too.'):null,
+h('section',{class:'sec'},h('h2',{},'Don’t have the other device?'),h('p',{class:'soft gap-xs'},'Ask your meet-up’s admin to open the options next to your name and free it up. Then open the meet-up link and choose your name again. Your details stay.')))}
+
 function busy(b,f,out){return function(ev){if(ev)ev.preventDefault();var btn=b();btn.disabled=true;out.textContent='';Promise.resolve().then(f).catch(function(e){out.textContent=e.message}).then(function(){btn.disabled=false})}}
 function form(label,kids,f){var err=h('p',{class:'err',role:'alert'}),b=h('button',{class:'go'},label),e=h('form',{class:'stack gap'},kids,err,b);e.addEventListener('submit',busy(function(){return b},f,err));return e}
 function field(id,label,o){var i=h('input',Object.assign({type:'text',id:id,autocomplete:'off'},o));return {el:h('div',{},h('label',{class:'l',for:id},label),i),input:i}}
@@ -63,28 +108,29 @@ function color(v,p){return COLORS[v.people.indexOf(p)%COLORS.length]}
 function me(v){return v.people.find(function(p){return p.id===v.me})}
 function filled(p){return !!(p.from||p.limit||p.free.length||p.acts.length||p.food.length||p.hasDiet||p.notes)}
 
-function home(){var code=field('code','Have a code?',{placeholder:'KITE-7QXM3',autocapitalize:'characters',spellcheck:'false'}),err=h('p',{class:'err',role:'alert'});
+function home(){var code=field('code','Have a meet-up code?',{placeholder:'KITE-7QXM3',autocapitalize:'characters',spellcheck:'false'}),err=h('p',{class:'err',role:'alert'});
 var list=Object.keys(store.meets).sort(function(a,b){return store.meets[b].at-store.meets[a].at});
+sync().then(function(x){var a=document.activeElement;if(x&&location.pathname==='/'&&!(a&&a.tagName==='INPUT'))home()});
 show('Plan a meet-up',h('div',{class:'g1'},head('This time, you actually will.'),h('p',{class:'lead'},'Share one link. Friends add when they’re free, where they’re coming from and what they fancy.')),
 h('div',{class:'way','aria-hidden':'true'},COLORS.slice(0,4).map(function(c){return h('i',{c:c})})),
 h('div',{class:'g3 col'},h('a',{class:'go',href:'/new'},'Start a meet-up'),
-list.length?h('section',{class:'gap'},h('h2',{},'Your meet-ups'),h('ul',{class:'list gap-s'},list.map(function(c){return h('li',{},h('a',{href:'/'+c},h('span',{},h('b',{},store.meets[c].title),h('span',{class:'small soft'},c)),icon(NEXT)))}))):null,
-h('form',{class:'gap',onsubmit:function(e){e.preventDefault();var t=code.input.value.trim(),m=t.match(/([a-z]{4})[- ]?([a-z0-9]{5})(#key=[\w-]+)?$/i);if(!m){err.textContent='That doesn’t look like a code. It should be like KITE-7QXM3.';return}location.href='/'+(m[1]+'-'+m[2]).toUpperCase()+(m[3]||'')}},code.el,h('div',{class:'act'},h('button',{class:'alt'},'Open meet-up')),err)));wide('home')}
+list.length?h('section',{class:'gap'},h('h2',{},'Your meet-ups'),h('ul',{class:'list gap-s'},list.map(function(c){return h('li',{},h('a',{href:'/'+c},h('span',{},h('b',{},store.meets[c].title),h('span',{class:'small soft'},c)),icon(NEXT)))})),h('a',{class:'alt gap-s',href:'/devices'},'Use another device')):h('a',{class:'alt gap-s',href:'/signin'},'Sign in'),
+h('form',{class:'gap',onsubmit:function(e){e.preventDefault();var t=code.input.value.trim(),n=t.replace(/\s/g,'');if(/^\d{8}$/.test(n)){history.pushState(null,'','/signin#code='+n);route();return}var m=t.match(/([a-z]{4})[- ]?([a-z0-9]{5})(#key=[\w-]+)?$/i);if(!m){err.textContent='That doesn’t look like a code. It should be like KITE-7QXM3.';return}location.href='/'+(m[1]+'-'+m[2]).toUpperCase()+(m[3]||'')}},code.el,h('div',{class:'act'},h('button',{class:'alt'},'Open meet-up')),err)));wide('home')}
 
 function fresh(){var t=field('title','What’s it called?',{placeholder:'January catch-up',maxlength:'60',required:true}),n=field('name','Your name or nickname',{placeholder:'Sam',maxlength:'24',required:true});
 show('Start a meet-up',head('Start a meet-up'),h('p',{class:'lead'},'You’ll be the admin. You can add everyone else next.'),form('Create meet-up',[t.el,n.el],function(){return api('POST','',{title:t.input.value,name:n.input.value}).then(function(r){store.meets[r.code]={token:r.token,title:t.input.value.trim(),at:Date.now()};keep();go('/'+r.code,true)})}))}
 
 function join(code,v){var pick=null,nick=field('nick','Not on the list?',{placeholder:'Add a name or nickname',maxlength:'24'}),btn,rows;
-function draw(){rows.forEach(function(r){r.b.setAttribute('aria-pressed',String(pick===r.p.id))});var n=nick.input.value.trim()||(pick?v.names.find(function(p){return p.id===pick}).name:'');btn.textContent=n?'Join as '+n:'Choose a name to join'}
-rows=v.names.map(function(p,i){return {p:p,b:h('button',{type:'button',disabled:p.taken,'aria-pressed':'false',onclick:function(){pick=p.id;nick.input.value='';draw()}},h('i',{class:'dot',c:COLORS[i%8]}),h('span',{},p.name),p.taken?h('small',{},'Already joined'):null)}});
+function draw(){rows.forEach(function(r){if(!r.p.taken)r.b.setAttribute('aria-pressed',String(pick===r.p.id))});var n=nick.input.value.trim()||(pick?v.names.find(function(p){return p.id===pick}).name:'');btn.textContent=n?'Join as '+n:'Choose a name to join'}
+rows=v.names.map(function(p,i){return {p:p,b:h('button',{type:'button','aria-pressed':p.taken?null:'false',onclick:function(){if(p.taken){go('/signin?to='+code);return}pick=p.id;nick.input.value='';draw()}},h('i',{class:'dot',c:COLORS[i%8]}),h('span',{},p.name),p.taken?h('small',{},'Joined. Is this you?'):null)}});
 nick.input.addEventListener('input',function(){if(nick.input.value.trim())pick=null;draw()});
-var f=form('Join',[h('div',{class:'pick'},rows.map(function(r){return r.b})),h('p',{class:'small soft'},'If someone has joined as you, ask '+v.admin+' to free up your name.'),v.openNames?h('div',{class:'gap-s'},nick.el):null],function(){var n=nick.input.value.trim();if(!n&&!pick)throw new Error('Choose your name first.');return api('POST','/'+code+'/join',n?{name:n}:{id:pick}).then(function(r){store.meets[code]={token:r.token,title:v.title,at:Date.now()};keep();go('/'+code+'/details',true)})});
-btn=f.querySelector('.go');show(v.title,h('p',{class:'soft'},v.admin+' invited you to '+v.title),head('Which one are you?'),f,h('p',{class:'small soft gap-s'},'Your name will be locked to this device. No account needed.'));draw()}
+var f=form('Join',[h('div',{class:'pick'},rows.map(function(r){return r.b})),v.names.some(function(p){return p.taken})?h('p',{class:'small soft'},'Joined on another device? Tap your name to sign in here.'):null,v.openNames?h('div',{class:'gap-s'},nick.el):null],function(){var n=nick.input.value.trim();if(!n&&!pick)throw new Error('Choose your name first.');return api('POST','/'+code+'/join',n?{name:n}:{id:pick}).then(function(r){store.meets[code]={token:r.token,title:v.title,at:Date.now()};keep();go('/'+code+'/details',true)})});
+btn=f.querySelector('.go');show(v.title,h('p',{class:'soft'},v.admin+' invited you to '+v.title),head('Which one are you?'),f,h('p',{class:'small soft gap-s'},'No account needed. You can add your other devices later.'));draw()}
 
 function meet(code,v){var mine=me(v),n=v.people.filter(filled).length,err=h('p',{class:'err',role:'alert'}),add=h('input',{type:'text',id:'add','aria-label':'Add a name',placeholder:'Add a name',maxlength:'24',autocomplete:'off'}),ab=h('button',{class:'alt slim'},'Add');
 var list=h('ul',{class:'list'},v.people.map(function(p){var bits=[];if(p.from)bits.push(p.from);if(p.limit)bits.push('up to '+mins(p.limit));if(way(p))bits.push(way(p));if(p.free.length&&bits.length<2)bits.push('free for '+p.free.length+(p.free.length===1?' slot':' slots'));if(!bits.length&&p.acts.length)bits.push('fancies '+p.acts[0].toLowerCase());
 var more=h('div',{hidden:true}),can=v.isAdmin&&!p.admin;
-if(can){put(more,p.joined?h('div',{},h('p',{class:'small soft'},'Locked to the device that joined as '+p.name+'.'),sure('Free up this name','Their device will be signed out. Their details stay.',function(){return api('POST','/'+code+'/people/'+p.id+'/free',null,code).then(route)})):null);put(more,sure('Remove '+p.name,'This deletes their details and votes.',function(){return api('DELETE','/'+code+'/people/'+p.id,null,code).then(route)}))}
+if(can){put(more,p.joined?h('div',{},h('p',{class:'small soft'},p.name+' has joined. Only free this up if they’ve lost their device.'),sure('Free up this name','They’ll be signed out everywhere. Their details stay.',function(){return api('POST','/'+code+'/people/'+p.id+'/free',null,code).then(route)})):null);put(more,sure('Remove '+p.name,'This deletes their details and votes.',function(){return api('DELETE','/'+code+'/people/'+p.id,null,code).then(route)}))}
 return h('li',{},h('div',{class:'who'},h('i',{c:color(v,p)}),h('div',{},h('b',{},p.name),h('span',{class:'small soft'},filled(p)?(bits.join(', ')||'Details added'):'Nothing added yet')),h('span',{class:'small soft'},p.id===v.me?(p.admin?'You, admin':'You'):p.admin?'Admin':p.joined?'':'Not joined'),can?h('button',{class:'more',type:'button','aria-label':'Options for '+p.name,'aria-expanded':'false',onclick:function(e){more.hidden=!more.hidden;e.currentTarget.setAttribute('aria-expanded',String(!more.hidden))}},icon('M5 12h.01M12 12h.01M19 12h.01')):null),can?more:null)}));
 var af=h('form',{class:'row gap-s'},add,ab);af.addEventListener('submit',busy(function(){return ab},function(){return api('POST','/'+code+'/people',{name:add.value},code).then(function(){return route()}).then(function(){var a=document.getElementById('add');if(a)a.focus()})},err));
 var first=!filled(mine);
@@ -92,7 +138,7 @@ show(v.title,h('div',{class:'g1'},head(v.title),h('p',{class:'soft gap-xs'},n+' 
 decided(v)),
 h('div',{class:'row gap-s g2'},h('div',{},h('span',{class:'small soft'},'Meet-up code'),h('div',{class:'mono'},code)),h('a',{class:'alt slim',href:'/'+code+'/share'},'Share')),
 h('div',{class:'g3 col'},h('div',{class:'gap-s'},list),v.isAdmin||v.openNames?af:null,err),
-h('div',{class:'stack gap g4'},h('a',{class:first?'go':'alt',href:'/'+code+'/details'},first?'Add my details':'Edit my details'),h('a',{class:first?'alt':'go',href:'/'+code+'/plan'},'See what works'),h('a',{class:'center',href:'/'+code+'/settings'},'Meet-up settings')));wide('meet')}
+h('div',{class:'stack gap g4'},h('a',{class:first?'go':'alt',href:'/'+code+'/details'},first?'Add my details':'Edit my details'),h('a',{class:first?'alt':'go',href:'/'+code+'/plan'},'See what works'),h('a',{class:'alt',href:'/devices'},'Use another device'),h('a',{class:'center',href:'/'+code+'/settings'},'Meet-up settings')));wide('meet')}
 
 function share(code,v){var link=location.origin+'/'+code,c=h('button',{class:'alt',type:'button'},'Copy link');c.onclick=function(){copy(link,c,'Link copied')};
 show('Share '+v.title,head('Invite the group'),h('p',{class:'lead'},'They can join in their browser without an account.'),h('div',{class:'code'},code,h('p',{},link.replace(/^https?:\/\//,''))),
@@ -172,16 +218,17 @@ places.length?h('section',{class:'sec'},h('h2',{},'Coming from'),h('ul',{class:'
 notes.length?h('section',{class:'sec'},h('h2',{},'Also worth knowing'),h('ul',{class:'list gap-s'},notes.map(function(p){return h('li',{},h('b',{},p.name),h('span',{class:'small soft pre'},p.notes))}))):null));wide('plan')}
 
 function forget(code){delete store.meets[code];delete drafts[code];keep();go('/',true)}
-function meetSettings(code,v){var say=h('p',{class:'small say gap-s',role:'status'}),link=h('button',{class:'alt',type:'button'},'Copy my private link');link.onclick=function(){copy(location.origin+'/'+code+'#key='+store.meets[code].token,link,'Private link copied')};
+function meetSettings(code,v){var say=h('p',{class:'small say gap-s',role:'status'});
 function sw(label,k){var c=h('input',{type:'checkbox',checked:v[k],onchange:function(){var b={};b[k]=c.checked;say.textContent='';api('PUT','/'+code+'/settings',b,code).then(function(){say.textContent='Saved.'},function(e){c.checked=!c.checked;say.textContent=e.message})}});return h('label',{class:'tick'},label,c)}
 var t=field('title','Meet-up name',{maxlength:'60',value:v.title,required:true});
 show('Meet-up settings',head('Meet-up settings'),v.isAdmin?[form('Save name',[t.el],function(){return api('PUT','/'+code+'/settings',{title:t.input.value},code).then(function(){store.meets[code].title=t.input.value.trim();keep();go('/'+code)})}),h('section',{class:'sec'},h('h2',{},'What friends can do'),sw('Let friends add new names','openNames'),sw('Show everyone’s dietary needs','showDiet'),say)]:null,
-h('section',{class:'sec'},h('h2',{},'Use it on another device'),h('p',{class:'soft gap-xs'},'Open this link there, or paste it into the code box on the home page. It signs in as you, so don’t share it.'),h('div',{class:'gap-s'},link)),
+h('section',{class:'sec'},h('h2',{},'Use it on another device'),h('p',{class:'soft gap-xs'},'Get a short code that signs you in there.'),h('div',{class:'gap-s'},h('a',{class:'alt',href:'/devices'},'Use another device'))),
 h('section',{class:'sec'},h('h2',{},v.isAdmin?'Delete':'Leave'),h('p',{class:'soft gap-xs'},'Meet-ups are deleted automatically 90 days after the last change.'),v.isAdmin?sure('Delete this meet-up','This deletes everyone’s details for good.',function(){return api('DELETE','/'+code,null,code).then(function(){forget(code)})}):sure('Leave this meet-up','This deletes your details and votes.',function(){return api('DELETE','/'+code+'/people/'+v.me,null,code).then(function(){forget(code)})})))}
 
 function settings(){var s=h('select',{id:'look',onchange:function(){store.look=s.value;keep();look()}},[['auto','Match my device'],['light','Light'],['dark','Dark']].map(function(o){return h('option',{value:o[0]},o[1])}));s.value=store.look;
 var made=h('p',{class:'made'},'We Must Catch Up made by ');made.insertAdjacentHTML('beforeend',WORDMARK);
 show('Settings',head('Settings'),h('div',{class:'g1 col'},h('section',{class:'gap'},h('label',{class:'l',for:'look'},'Appearance'),s),
+Object.keys(store.meets).length?h('section',{class:'sec'},h('h2',{},'Your devices'),h('p',{class:'soft gap-xs'},'Sign in on a phone, tablet or computer with a short code.'),h('div',{class:'gap-s'},h('a',{class:'alt',href:'/devices'},'Use another device')),store.devices>1?sure('Sign out of this device','Your meet-ups stay on your other devices.',function(){return account('DELETE','me').then(function(){store={look:store.look,meets:{}};keep();go('/',true)})}):null):h('section',{class:'sec'},h('h2',{},'Your devices'),h('p',{class:'soft gap-xs'},'Already joined on another device?'),h('div',{class:'gap-s'},h('a',{class:'alt',href:'/signin'},'Sign in'))),
 installBox(),
 h('section',{class:'sec'},h('h2',{},'Your privacy'),h('p',{class:'soft gap-xs'},'No accounts, adverts or tracking. People in your meet-up can see what you add. If you enter a full postcode, they only see the first half. Dietary needs go to the admin unless they choose to show everyone.'),h('p',{class:'soft gap-xs'},'To suggest plans, we look up your town or the first half of your postcode with Postcodes.io, OpenStreetMap’s route planner, ',h('a',{href:'https://transitous.org/privacy/',target:'_blank',rel:'noopener noreferrer'},'Transitous'),' for trains and buses, and ',h('a',{href:'https://overpass.private.coffee/',target:'_blank',rel:'noopener noreferrer'},'Private.coffee'),' or a similar free map service. They never get your name. Cloudflare’s AI sees the activities, food and notes your group adds, but not names or dietary needs.'),h('p',{class:'soft gap-xs'},'Everything is deleted 90 days after the last change, or sooner if you leave or the admin deletes the meet-up.'),h('p',{class:'small soft gap-s'},'Town and postcode data contains OS data © Crown copyright and database right, and Royal Mail data © Royal Mail copyright and database right.'))),
 h('div',{class:'g2 col'},h('section',{class:'sec'},h('h2',{},'About'),h('p',{class:'soft gap-xs'},'I’m an engineer who creates helpful tools that are safe and secure to use. We Must Catch Up is one of them.'),h('p',{class:'soft gap-xs'},'Anyone can read ',h('a',{href:'https://github.com/jamierodger/wemustcatchup',target:'_blank',rel:'noopener noreferrer'},'the code on GitHub'),'.')),
@@ -191,7 +238,7 @@ var PAGES={'':meet,share:share,details:details,plan:plan,settings:meetSettings},
 function lost(msg){show('Not found',head('That didn’t open'),h('p',{class:'lead'},msg),h('div',{class:'gap'},h('a',{class:'go',href:'/'},'Go to the home page')))}
 function route(quiet){clearTimeout(timer);var my=++turn,path=location.pathname,m=path.match(/^\/([a-z]{4}-[a-z0-9]{5})(?:\/(share|details|plan|settings))?\/?$/i),moved=path!==last;last=path;
 function done(){if(moved){scrollTo(0,0);var t=main.querySelector('h1');if(t)t.focus({preventScroll:true})}}
-if(!m){back();if(path==='/')home();else if(path==='/new')fresh();else if(path==='/settings')settings();else lost('There’s nothing at this address.');done();return Promise.resolve()}
+if(!m){back();if(path==='/')home();else if(path==='/new')fresh();else if(path==='/settings')settings();else if(path==='/devices')addDevice();else if(path==='/signin')signin();else lost('There’s nothing at this address.');done();return Promise.resolve()}
 var code=m[1].toUpperCase(),sub=m[2]||'',k=location.hash.match(/^#key=([\w-]+)$/),old=store.meets[code];
 if(k){store.meets[code]={token:k[1],title:code,at:Date.now()};history.replaceState(null,'',path)}
 if(moved&&!quiet)main.setAttribute('aria-busy','true');
@@ -199,6 +246,6 @@ return api('GET','/'+code,null,code).then(function(v){if(my!==turn)return;if(!v.
 else{store.meets[code].title=v.title;keep();back(sub?code:null,v.title);PAGES[sub](code,v);if(sub===''||sub==='plan')timer=setTimeout(poll,45000)}done()}).catch(function(e){if(my!==turn)return;if(e.status===404&&store.meets[code]){delete store.meets[code];keep()}if(!quiet){back();lost(e.message);done()}else timer=setTimeout(poll,45000)}).then(function(){main.removeAttribute('aria-busy')})}
 function poll(){var a=document.activeElement;if(document.hidden||(a&&main.contains(a)&&a.tagName!=='H1')){timer=setTimeout(poll,45000);return}route(true)}
 addEventListener('popstate',function(){route()});
-addEventListener('hashchange',function(){if(location.hash.indexOf('#key=')===0)route()});
+addEventListener('hashchange',function(){if(/^#(key|code)=/.test(location.hash))route()});
 document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[href^="/"]');if(!a||e.metaKey||e.ctrlKey||e.shiftKey||e.button)return;e.preventDefault();if(a.id==='getapp'&&offer){install();return}go(a.getAttribute('href'))});
 addEventListener('DOMContentLoaded',function(){main=document.querySelector('main');drawInstall();route()});

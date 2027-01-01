@@ -10,6 +10,8 @@ Plan a meet-up that suits everyone. Live at https://wemustcatchup.violetbirch.co
 
 The admin can refresh suggestions once an hour. Overnight, a meet-up is refreshed only if someone has changed their details since its last suggestions. With no changes, nothing runs beyond one quick check. The whole app is capped at 150 refreshes a day.
 
+There are no accounts. A device that has joined a meet-up can show a one-time code or QR code that signs in another device, and both then share the same meet-ups. Only hashes of keys and codes are stored.
+
 Meet-ups are deleted 90 days after the last change. It runs on the Cloudflare free plan, with no paid services.
 
 The database is still called `gatherway`, the app's first name. A small Worker of that name forwards the old address.
